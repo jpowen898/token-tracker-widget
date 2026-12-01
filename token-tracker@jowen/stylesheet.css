@@ -1,0 +1,33 @@
+/* Styles for the Claude spend tracker panel label and dropdown. */
+
+.tt-panel { spacing: 8px; }
+.tt-panel-part { font-feature-settings: "tnum"; }
+
+.tt-good { color: #57c878; }
+.tt-bad { color: #f06161; }
+
+.tt-body { spacing: 4px; width: 380px; }
+.tt-title { font-size: 1.5em; font-weight: bold; }
+.tt-dim { opacity: 0.7; font-size: 0.9em; }
+.tt-heading { font-weight: bold; padding-top: 4px; }
+.tt-stats { spacing: 8px; }
+
+.tt-cards { spacing: 8px; padding: 4px 0; }
+.tt-card {
+    spacing: 2px;
+    padding: 6px 12px;
+    border-radius: 10px;
+    background-color: rgba(128, 128, 128, 0.16);
+}
+.tt-card-value { font-size: 1.2em; font-weight: bold; }
+.tt-verdict { font-weight: bold; }
+
+.tt-controls { spacing: 4px; }
+.tt-btn {
+    padding: 3px 9px;
+    border-radius: 8px;
+    font-size: 0.9em;
+    background-color: rgba(128, 128, 128, 0.16);
+}
+.tt-btn:hover { background-color: rgba(128, 128, 128, 0.3); }
+.tt-btn-active, .tt-btn-active:hover { background-color: #3584e4; color: #ffffff; }

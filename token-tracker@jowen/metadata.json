@@ -1,0 +1,6 @@
+{
+  "uuid": "token-tracker@jowen",
+  "name": "Claude Spend Tracker",
+  "description": "Shows Claude spend against a monthly budget paced over working days.",
+  "shell-version": ["46"]
+}
