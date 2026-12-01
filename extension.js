@@ -20,19 +20,23 @@ const WARN = [0.96, 0.65, 0.25];
 const BAD = [0.94, 0.38, 0.38];
 const ACCENT = [0.38, 0.63, 0.92];
 const RETRY_SECONDS = 60;
-const SCROLL_STEP = 0.5;
+const SCROLL_STEP = 1;
+const MODEL_CHART_WIDTH = 340;
+const MODEL_ROW = 20;
 const UNITS = [
     {key: 'dollars', name: '$'},
     {key: 'percent', name: '%'},
 ];
 
-// History windows: which bucket size to show and how many of them.
+const MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+
+// History windows: the calendar span of one page and the bar size within it.
 const WINDOWS = [
-    {name: 'Week', kind: 'days', count: 7},
-    {name: 'Month', kind: 'days', count: 30},
-    {name: '3 mo', kind: 'weeks', count: 13},
-    {name: '6 mo', kind: 'weeks', count: 26},
-    {name: '1 yr', kind: 'months', count: 12},
+    {name: 'Week', weeks: 1, bucket: 'day'},
+    {name: 'Month', months: 1, bucket: 'day'},
+    {name: '3 mo', months: 3, bucket: 'week'},
+    {name: '6 mo', months: 6, bucket: 'week'},
+    {name: '1 yr', months: 12, bucket: 'month'},
 ];
 const DEFAULT_WINDOW = 1;
 const HISTORY_MODES = [
@@ -97,6 +101,45 @@ function drawDayBar(area, panel) {
         roundedRect(cr, 0, barY, Math.max(fill, barH), barH, barH / 2);
         cr.fill();
     }
+    cr.$dispose();
+}
+
+// One horizontal bar per model, scaled to the biggest spender in the rows.
+function drawModels(area, rows) {
+    const cr = area.get_context();
+    const [w] = area.get_surface_size();
+    const fg = foreground(area);
+    const nameW = 96, valueW = 64, barH = 10;
+    const trackW = w - nameW - valueW - 8;
+    const peak = Math.max(...rows.map(([, cost]) => cost), 0) || 1;
+    cr.setFontSize(11);
+    if (!rows.length) {
+        cr.setSourceRGBA(...fg, 0.6);
+        cr.moveTo(0, MODEL_ROW / 2 + 4);
+        cr.showText('No usage in this range');
+    }
+    rows.forEach(([model, cost, text], i) => {
+        const mid = i * MODEL_ROW + MODEL_ROW / 2;
+        cr.setSourceRGBA(...fg, 0.85);
+        cr.moveTo(0, mid + 4);
+        cr.showText(model.replace(/^claude-/, '').replace(/-\d{8}$/, ''));
+
+        cr.setSourceRGBA(...fg, 0.12);
+        roundedRect(cr, nameW, mid - barH / 2, trackW, barH, barH / 2);
+        cr.fill();
+        if (cost > 0) {
+            cr.setSourceRGBA(...ACCENT, 1);
+            roundedRect(cr, nameW, mid - barH / 2, Math.max((cost / peak) * trackW, barH), barH, barH / 2);
+            cr.fill();
+        }
+
+        if (cost === null)
+            cr.setSourceRGBA(...BAD, 1);
+        else
+            cr.setSourceRGBA(...fg, 0.85);
+        cr.moveTo(w - cr.textExtents(text).width, mid + 4);
+        cr.showText(text);
+    });
     cr.$dispose();
 }
 
@@ -196,86 +239,130 @@ function drawBurnup(area, chart, unit) {
     cr.$dispose();
 }
 
-function drawBucketLabels(cr, buckets, left, slot, w, h, fg) {
+const parseDate = iso => new Date(`${iso}T00:00:00Z`);
+const isoDate = date => date.toISOString().slice(0, 10);
+const addDays = (date, n) => new Date(date.getTime() + n * 86400000);
+const dayLabel = date => `${MONTH_NAMES[date.getUTCMonth()]} ${date.getUTCDate()}`;
+
+// Returns the first and last day of the window page `offset` pages before the one holding `today`.
+function windowRange(window, today, offset) {
+    if (window.weeks) {
+        const monday = addDays(today, -((today.getUTCDay() + 6) % 7));
+        const start = addDays(monday, -7 * window.weeks * offset);
+        return [start, addDays(start, 7 * window.weeks - 1)];
+    }
+    const last = today.getUTCMonth() - window.months * offset;
+    return [
+        new Date(Date.UTC(today.getUTCFullYear(), last - window.months + 1, 1)),
+        new Date(Date.UTC(today.getUTCFullYear(), last + 1, 0)),
+    ];
+}
+
+// Groups days into bars of one day, one Monday-started week or one month.
+function bucketDays(days, size) {
+    const buckets = [];
+    days.forEach((day, i) => {
+        const date = parseDate(day.date);
+        const starts = size === 'day' || !buckets.length ||
+            (size === 'week' ? date.getUTCDay() === 1 : date.getUTCDate() === 1);
+        if (starts) {
+            const label = size === 'month' ? MONTH_NAMES[date.getUTCMonth()] : dayLabel(date);
+            buckets.push({label, from: i, count: 0, spent: 0, plan: 0, future: true});
+        }
+        const bucket = buckets[buckets.length - 1];
+        bucket.count++;
+        bucket.plan += day.plan;
+        if (day.spent !== null) {
+            bucket.spent += day.spent;
+            bucket.future = false;
+        }
+    });
+    return buckets;
+}
+
+function drawBucketLabels(cr, buckets, center, left, w, h, fg) {
     const labelEvery = Math.ceil(buckets.length / 6);
     cr.setSourceRGBA(...fg, 0.6);
     buckets.forEach((bucket, i) => {
-        if ((buckets.length - 1 - i) % labelEvery !== 0)
+        if (i % labelEvery !== 0)
             return;
         const width = cr.textExtents(bucket.label).width;
-        const x = left + (i + 0.5) * slot - width / 2;
+        const x = center(bucket, i) - width / 2;
         cr.moveTo(Math.min(Math.max(x, left), w - width), h - 3);
         cr.showText(bucket.label);
     });
 }
 
-// Running spend across the visible buckets against the running paced allowance.
-function drawCumulative(area, buckets, unit) {
-    const cr = area.get_context();
-    const [w, h] = area.get_surface_size();
-    const fg = foreground(area);
-    const left = 38, right = 8, top = 8, bottom = 16;
-    const plotW = w - left - right, plotH = h - top - bottom;
-    const slot = plotW / Math.max(buckets.length, 1);
-
-    let spent = 0, plan = 0;
-    const points = buckets.map(bucket => {
-        spent += bucket.spent;
-        plan += bucket.plan;
-        return [spent, plan];
-    });
-    const peak = Math.max(spent, plan) || 1;
-    const yMax = peak * 1.1;
-    const x = i => left + (i + 1) * slot;
-    const y = value => top + plotH - (value / yMax) * plotH;
-
-    cr.setFontSize(10);
-    drawBucketLabels(cr, buckets, left, slot, w, h, fg);
+function drawValueAxis(cr, peak, unit, y, w, right, left, fg) {
     cr.setSourceRGBA(...fg, 0.6);
     cr.moveTo(0, y(peak) + 3);
     cr.showText(amount(peak, unit, 0));
     cr.moveTo(0, y(0) + 3);
     cr.showText(amount(0, unit, 0));
-
     cr.setSourceRGBA(...fg, 0.25);
     cr.setLineWidth(1);
     cr.moveTo(left, y(0));
     cr.lineTo(w - right, y(0));
     cr.stroke();
-
-    cr.setDash([5, 4], 0);
-    cr.setLineWidth(1.5);
-    cr.setSourceRGBA(...fg, 0.55);
-    cr.moveTo(left, y(0));
-    points.forEach(([, planned], i) => cr.lineTo(x(i), y(planned)));
-    cr.stroke();
-    cr.setDash([], 0);
-
-    if (points.length) {
-        cr.moveTo(left, y(0));
-        points.forEach(([value], i) => cr.lineTo(x(i), y(value)));
-        cr.setSourceRGBA(...ACCENT, 1);
-        cr.setLineWidth(2);
-        cr.strokePreserve();
-        cr.lineTo(x(points.length - 1), y(0));
-        cr.closePath();
-        cr.setSourceRGBA(...ACCENT, 0.18);
-        cr.fill();
-
-        cr.setSourceRGBA(...(spent > plan ? BAD : GOOD), 1);
-        cr.arc(x(points.length - 1), y(spent), 3.5, 0, 2 * Math.PI);
-        cr.fill();
-    }
-    cr.$dispose();
 }
 
-// One bar per bucket, with a tick on each showing its paced allowance.
-function drawHistory(area, buckets, unit) {
+// Month-to-date spend against the month-to-date allowance. Both restart on the
+// 1st, so each month rises on its own and is coloured by how it finished.
+function drawCumulative(area, days, size, unit) {
     const cr = area.get_context();
     const [w, h] = area.get_surface_size();
     const fg = foreground(area);
     const left = 38, right = 8, top = 8, bottom = 16;
     const plotW = w - left - right, plotH = h - top - bottom;
+    const slot = plotW / Math.max(days.length, 1);
+    const peak = Math.max(...days.map(day => Math.max(day.mtdSpent ?? 0, day.mtdPlan)), 0) || 1;
+    const yMax = peak * 1.1;
+    const x = i => left + i * slot;
+    const y = value => top + plotH - (value / yMax) * plotH;
+
+    cr.setFontSize(10);
+    const labels = bucketDays(days, size === 'day' ? 'day' : 'month');
+    drawBucketLabels(cr, labels, bucket => x(bucket.from + bucket.count / 2), left, w, h, fg);
+    drawValueAxis(cr, peak, unit, y, w, right, left, fg);
+
+    const starts = days.flatMap((day, i) => (i === 0 || day.date.endsWith('-01') ? [i] : []));
+    starts.forEach((from, k) => {
+        const month = days.slice(from, starts[k + 1] ?? days.length);
+        cr.setDash([5, 4], 0);
+        cr.setLineWidth(1.5);
+        cr.setSourceRGBA(...fg, 0.55);
+        cr.moveTo(x(from), y(month[0].mtdPlan - month[0].plan));
+        month.forEach((day, i) => cr.lineTo(x(from + i + 1), y(day.mtdPlan)));
+        cr.stroke();
+        cr.setDash([], 0);
+
+        const past = month.filter(day => day.spent !== null);
+        if (!past.length)
+            return;
+        const last = past[past.length - 1];
+        const color = last.mtdSpent > last.mtdPlan ? BAD : GOOD;
+        cr.moveTo(x(from), y(past[0].mtdSpent - past[0].spent));
+        past.forEach((day, i) => cr.lineTo(x(from + i + 1), y(day.mtdSpent)));
+        cr.setSourceRGBA(...color, 1);
+        cr.setLineWidth(2);
+        cr.strokePreserve();
+        cr.lineTo(x(from + past.length), y(0));
+        cr.lineTo(x(from), y(0));
+        cr.closePath();
+        cr.setSourceRGBA(...color, 0.18);
+        cr.fill();
+    });
+    cr.$dispose();
+}
+
+// One bar per bucket, with a tick on each showing its paced allowance.
+function drawHistory(area, days, size, unit) {
+    const cr = area.get_context();
+    const [w, h] = area.get_surface_size();
+    const fg = foreground(area);
+    const left = 38, right = 8, top = 8, bottom = 16;
+    const plotW = w - left - right, plotH = h - top - bottom;
+    const buckets = bucketDays(days, size);
     const slot = plotW / Math.max(buckets.length, 1);
     const gap = Math.min(slot * 0.15, 3);
     const peak = Math.max(...buckets.map(b => Math.max(b.spent, b.plan)), 0) || 1;
@@ -283,10 +370,10 @@ function drawHistory(area, buckets, unit) {
     const y = value => top + plotH - (value / yMax) * plotH;
 
     cr.setFontSize(10);
-    drawBucketLabels(cr, buckets, left, slot, w, h, fg);
+    drawBucketLabels(cr, buckets, (_bucket, i) => left + (i + 0.5) * slot, left, w, h, fg);
     buckets.forEach((bucket, i) => {
         const x = left + i * slot;
-        if (bucket.plan === 0) {
+        if (bucket.plan === 0 && !bucket.future) {
             cr.setSourceRGBA(...fg, 0.07);
             cr.rectangle(x, top, slot, plotH);
             cr.fill();
@@ -299,24 +386,14 @@ function drawHistory(area, buckets, unit) {
             cr.fill();
         }
         if (bucket.plan > 0) {
-            cr.setSourceRGBA(...fg, 0.75);
+            cr.setSourceRGBA(...fg, bucket.future ? 0.35 : 0.75);
             cr.setLineWidth(1.5);
             cr.moveTo(x + gap / 2, y(bucket.plan));
             cr.lineTo(x + slot - gap / 2, y(bucket.plan));
             cr.stroke();
         }
     });
-
-    cr.setSourceRGBA(...fg, 0.25);
-    cr.setLineWidth(1);
-    cr.moveTo(left, y(0));
-    cr.lineTo(w - right, y(0));
-    cr.stroke();
-    cr.setSourceRGBA(...fg, 0.6);
-    cr.moveTo(0, y(peak) + 3);
-    cr.showText(amount(peak, unit, 0));
-    cr.moveTo(0, y(0) + 3);
-    cr.showText(amount(0, unit, 0));
+    drawValueAxis(cr, peak, unit, y, w, right, left, fg);
     cr.$dispose();
 }
 
@@ -329,7 +406,7 @@ class Indicator extends PanelMenu.Button {
         this._running = false;
         this._pendingUnits = null;
         this._timeoutId = 0;
-        this._history = null;
+        this._days = null;
         this._window = DEFAULT_WINDOW;
         this._mode = 0;
         this._offset = 0;
@@ -484,7 +561,7 @@ class Indicator extends PanelMenu.Button {
 
         body.add_child(this._label('Cumulative spend vs even pace', 'tt-heading'));
         body.add_child(this._chart(84, area => drawBurnup(area, report.chart, report.unit)));
-        this._history = report.history;
+        this._loadHistory(report);
         this._unit = report.unit;
         const heading = new St.BoxLayout({style_class: 'tt-controls', x_expand: true});
         heading.add_child(this._label('History', 'tt-heading', {x_expand: true}));
@@ -500,26 +577,21 @@ class Indicator extends PanelMenu.Button {
         body.add_child(this._historyControls());
         this._historySummary = this._label('', 'tt-dim');
         body.add_child(this._historySummary);
-        this._historyArea = this._chart(84, area => HISTORY_MODES[this._mode].draw(area, this._visibleBuckets(), this._unit));
+        this._historyArea = this._chart(84, area => HISTORY_MODES[this._mode].draw(area, this._rangeDays(), WINDOWS[this._window].bucket, this._unit));
         this._historyArea.reactive = true;
         this._historyArea.connect('scroll-event', (_area, event) => this._onScroll(event));
         body.add_child(this._historyArea);
-        this._updateHistory();
 
+        this._unpriced = report.unpriced;
         const models = this._modelsItem.menu;
         models.removeAll();
-        const rows = [
-            ...report.models.map(([model, cost]) => [model, cost, 'neutral']),
-            ...report.unpriced.map(model => [model, 'no price set', 'bad']),
-        ];
-        for (const [model, value, status] of rows) {
-            const item = new PopupMenu.PopupMenuItem(model, {reactive: false});
-            item.add_child(this._label(value, `tt-${status}`, {
-                x_expand: true,
-                x_align: Clutter.ActorAlign.END,
-            }));
-            models.addMenuItem(item);
-        }
+        const item = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
+        this._modelRows = [];
+        this._modelsArea = new St.DrawingArea({width: MODEL_CHART_WIDTH, height: MODEL_ROW});
+        this._modelsArea.connect('repaint', area => drawModels(area, this._modelRows));
+        item.add_child(this._modelsArea);
+        models.addMenuItem(item);
+        this._updateHistory();
     }
 
     _button(text, onClick) {
@@ -530,7 +602,7 @@ class Indicator extends PanelMenu.Button {
 
     _historyControls() {
         const row = new St.BoxLayout({style_class: 'tt-controls', x_expand: true});
-        this._olderButton = this._button('‹', () => this._pan(WINDOWS[this._window].count));
+        this._olderButton = this._button('‹', () => this._pan(1));
         row.add_child(this._olderButton);
         const windows = new St.BoxLayout({
             style_class: 'tt-controls',
@@ -543,36 +615,71 @@ class Indicator extends PanelMenu.Button {
             return button;
         });
         row.add_child(windows);
-        this._newerButton = this._button('›', () => this._pan(-WINDOWS[this._window].count));
+        this._newerButton = this._button('›', () => this._pan(-1));
         row.add_child(this._newerButton);
         return row;
     }
 
+    // Indexes days by date, notes the first day with usage, adds the rest of the current month's allowance and
+    // month-to-date running totals for the cumulative chart.
+    _loadHistory(report) {
+        const past = report.history.days;
+        const today = past[past.length - 1].start;
+        const days = past.map(day => ({date: day.start, spent: day.spent, plan: day.plan, models: day.models}));
+        let target = 0;
+        for (const day of report.chart.days) {
+            if (day.dom > report.chart.today) {
+                const date = `${today.slice(0, 8)}${String(day.dom).padStart(2, '0')}`;
+                days.push({date, spent: null, plan: day.target - target});
+            }
+            target = day.target;
+        }
+        let spent = 0, plan = 0;
+        for (const day of days) {
+            if (day.date.endsWith('-01'))
+                spent = plan = 0;
+            plan += day.plan;
+            spent += day.spent ?? 0;
+            day.mtdPlan = plan;
+            day.mtdSpent = day.spent === null ? null : spent;
+        }
+        this._today = parseDate(today);
+        this._first = parseDate((past.find(day => day.spent > 0) ?? past[past.length - 1]).start);
+        this._days = new Map(days.map(day => [day.date, day]));
+    }
+
+    _rangeDays() {
+        const [start, end] = windowRange(WINDOWS[this._window], this._today, this._offset);
+        const days = [];
+        for (let date = start; date <= end; date = addDays(date, 1)) {
+            const iso = isoDate(date);
+            const spent = date > this._today ? null : 0;
+            days.push(this._days.get(iso) ?? {date: iso, spent, plan: 0, mtdSpent: spent, mtdPlan: 0});
+        }
+        return days;
+    }
+
     _maxOffset() {
-        const {kind, count} = WINDOWS[this._window];
-        return Math.max(this._history[kind].length - count, 0);
+        let offset = 0;
+        while (windowRange(WINDOWS[this._window], this._today, offset + 1)[1] >= this._first)
+            offset++;
+        return offset;
     }
 
-    _visibleBuckets() {
-        const {kind, count} = WINDOWS[this._window];
-        const all = this._history[kind];
-        const end = all.length - this._offset;
-        return all.slice(Math.max(end - count, 0), end);
-    }
-
-    // Moves the window back in time by a number of buckets; negative moves forward.
-    _pan(buckets) {
-        this._offset = Math.min(Math.max(this._offset + buckets, 0), this._maxOffset());
+    // Moves back a number of pages; negative moves forward.
+    _pan(pages) {
+        this._offset = Math.min(Math.max(this._offset + pages, 0), this._maxOffset());
         this._updateHistory();
     }
 
-    // Switches window size while keeping the same end date in view.
+    // Switches window size, landing on the page that holds the last day shown before.
     _setWindow(index) {
-        const visible = this._visibleBuckets();
-        const endDate = visible.length ? visible[visible.length - 1].end : null;
+        const [, end] = windowRange(WINDOWS[this._window], this._today, this._offset);
+        const anchor = end < this._today ? end : this._today;
         this._window = index;
-        const all = this._history[WINDOWS[index].kind];
-        this._offset = endDate ? all.filter(bucket => bucket.start > endDate).length : 0;
+        this._offset = 0;
+        while (windowRange(WINDOWS[index], this._today, this._offset)[0] > anchor)
+            this._offset++;
         this._updateHistory();
     }
 
@@ -602,7 +709,7 @@ class Indicator extends PanelMenu.Button {
 
     _updateHistory() {
         this._offset = Math.min(this._offset, this._maxOffset());
-        const visible = this._visibleBuckets();
+        const past = this._rangeDays().filter(day => day.spent !== null);
         const mark = (buttons, active) => buttons.forEach((button, i) => {
             if (i === active)
                 button.add_style_class_name('tt-btn-active');
@@ -616,13 +723,33 @@ class Indicator extends PanelMenu.Button {
         this._olderButton.opacity = this._olderButton.reactive ? 255 : 90;
         this._newerButton.opacity = this._newerButton.reactive ? 255 : 90;
 
-        const spent = visible.reduce((sum, bucket) => sum + bucket.spent, 0);
-        const plan = visible.reduce((sum, bucket) => sum + bucket.plan, 0);
+        const spent = past.reduce((sum, day) => sum + day.spent, 0);
+        const plan = past.reduce((sum, day) => sum + day.plan, 0);
         const delta = spent - plan;
         const verdict = `${amount(delta, this._unit)} ${delta > 0 ? 'over' : 'under'} pace`;
-        const range = visible.length ? `${visible[0].from} – ${visible[visible.length - 1].to}` : '';
+        const [first, last] = [past[0], past[past.length - 1]].map(day => parseDate(day.date));
+        const range = `${dayLabel(first)} – ${dayLabel(last)}, ${last.getUTCFullYear()}`;
         this._historySummary.text = `${range}  ·  ${amount(spent, this._unit)} spent  ·  ${verdict}`;
         this._historyArea.queue_repaint();
+        this._updateModels(past, range);
+    }
+
+    // Totals spend per model over the days the history view shows. Unpriced
+    // models are only known for the current month, so they show with today in view.
+    _updateModels(past, range) {
+        const totals = new Map();
+        for (const day of past) {
+            for (const [model, cost] of Object.entries(day.models ?? {}))
+                totals.set(model, (totals.get(model) ?? 0) + cost);
+        }
+        this._modelRows = [...totals]
+            .sort((a, b) => b[1] - a[1])
+            .map(([model, cost]) => [model, cost, amount(cost, this._unit)]);
+        if (this._offset === 0)
+            this._modelRows.push(...this._unpriced.map(model => [model, null, 'no price set']));
+        this._modelsItem.label.text = `By model  ·  ${range}`;
+        this._modelsArea.height = Math.max(this._modelRows.length, 1) * MODEL_ROW;
+        this._modelsArea.queue_repaint();
     }
 
     _renderError(message) {

@@ -30,10 +30,13 @@ Clicking the indicator opens a dropdown with:
   whether today is over or under that. When you are over for the month this
   becomes a catch-up rate.
 - **Cumulative spend vs even pace** for the current month.
-- **History**: week, month, 3 month, 6 month and 1 year windows, shown per
-  period or cumulatively. Scroll over the chart or use the arrows to move back
-  in time.
-- **By model**: spend per model for the month.
+- **History**: week, month, 3 month, 6 month and 1 year windows aligned to
+  calendar weeks and months, opening on the current month. Per period shows
+  bars against each period's allowance; cumulative shows month-to-date spend
+  against pace, restarting on the 1st of each month. Scroll over the chart or
+  use the arrows to page back in time.
+- **By model**: a bar chart of spend per model over the range the history
+  view shows.
 
 ## Requirements
 

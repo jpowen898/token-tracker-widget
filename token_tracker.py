@@ -41,6 +41,7 @@ CACHE_WRITE_5M = 1.25
 CACHE_WRITE_1H = 2.0
 FAST_MODE = 2.0
 WARN_RATIO = 0.8
+UNATTRIBUTED = "unattributed"
 
 
 def us_federal_holidays(year):
@@ -254,7 +255,7 @@ def scan(start, end, prices, cache_name=None):
 
 
 def load_history(month_start, prices):
-    """Returns {day: cost} for the months before the current one.
+    """Returns {day: {model: cost}} for the months before the current one.
 
     Each finished month is scanned once and archived, so history outlives
     Claude Code's cleanup of old transcripts.
@@ -267,20 +268,35 @@ def load_history(month_start, prices):
     for _ in range(HISTORY_MONTHS):
         month = (month - timedelta(days=1)).replace(day=1)
         wanted.append(month)
-    missing = [m for m in wanted if f"{m:%Y-%m}" not in months]
-    if missing:
-        totals = {}
-        for day, cost, _ in scan(min(missing), month_start, prices).values():
+    # Months archived as plain daily totals are rescanned once for a per-model split.
+    stale = [
+        m
+        for m in wanted
+        if f"{m:%Y-%m}" not in months or any(not isinstance(v, dict) for v in months[f"{m:%Y-%m}"].values())
+    ]
+    if stale:
+        by_day = {}
+        for day, cost, model in scan(min(stale), month_start, prices).values():
             if cost is not None:
-                totals[day] = totals.get(day, 0.0) + cost
-        for m in missing:
-            months[f"{m:%Y-%m}"] = {d: round(c, 4) for d, c in sorted(totals.items()) if d.startswith(f"{m:%Y-%m}")}
+                models = by_day.setdefault(day, {})
+                models[model] = models.get(model, 0.0) + cost
+        for m in stale:
+            key = f"{m:%Y-%m}"
+            days = {d: models for d, models in by_day.items() if d.startswith(key)}
+            # Transcripts deleted since a month was archived leave spend with no model.
+            for d, total in months.get(key, {}).items():
+                gone = total - sum(days.get(d, {}).values())
+                if gone > 0.005:
+                    days.setdefault(d, {})[UNATTRIBUTED] = gone
+            months[key] = {
+                d: {model: round(c, 4) for model, c in sorted(models.items())} for d, models in sorted(days.items())
+            }
         HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
         HISTORY_PATH.write_text(json.dumps(months, indent=1, sort_keys=True))
-        for stale in CACHE_DIR.glob("scan-*.json"):
-            if stale.name != f"scan-{month_start:%Y-%m}.json":
-                stale.unlink(missing_ok=True)
-    return {day: cost for days in months.values() for day, cost in days.items()}
+        for old_scan in CACHE_DIR.glob("scan-*.json"):
+            if old_scan.name != f"scan-{month_start:%Y-%m}.json":
+                old_scan.unlink(missing_ok=True)
+    return {day: models for days in months.values() for day, models in days.items()}
 
 
 def history_buckets(today, config, spend):
@@ -379,7 +395,7 @@ def build_report(today, config, messages, history):
     days_left = total_days - days_before
 
     today_iso = today.isoformat()
-    by_day, by_model, unpriced = {}, {}, set()
+    by_day, by_model, day_models, unpriced = {}, {}, {}, set()
     for day, cost, model in messages.values():
         if day > today_iso:
             continue
@@ -388,6 +404,8 @@ def build_report(today, config, messages, history):
             continue
         by_day[day] = by_day.get(day, 0.0) + cost
         by_model[model] = by_model.get(model, 0.0) + cost
+        models = day_models.setdefault(day, {})
+        models[model] = models.get(model, 0.0) + cost
     spent = sum(by_day.values())
     spent_today = by_day.get(today_iso, 0.0)
     spent_before = spent - spent_today
@@ -443,7 +461,11 @@ def build_report(today, config, messages, history):
             }
         )
 
-    history = history_buckets(today, config, {**history, **by_day})
+    spend_models = {**history, **day_models}
+    history = history_buckets(today, config, {d: sum(m.values()) for d, m in spend_models.items()})
+    for bucket in history["days"]:
+        models = spend_models.get(bucket["start"], {})
+        bucket["models"] = {m: round(c * scale, 3) for m, c in models.items()}
     for buckets in history.values():
         for bucket in buckets:
             bucket["spent"] = round(bucket["spent"] * scale, 3)
@@ -466,7 +488,7 @@ def build_report(today, config, messages, history):
         ],
         "month_rows": month_rows,
         "chart": {"budget": budget * scale, "today": today.day, "days": days},
-        "models": [[m, money(c)] for m, c in sorted(by_model.items(), key=lambda kv: -kv[1])],
+        "models": [[m, round(c * scale, 3), money(c)] for m, c in sorted(by_model.items(), key=lambda kv: -kv[1])],
         "unpriced": sorted(unpriced),
         "history": history,
         "refresh_seconds": max(int(float(config.get("refresh_minutes", 1)) * 60), 30),
@@ -499,7 +521,7 @@ def main():
         print(f"  {label:<24}{value}")
     for t in report["tracks"]:
         print(f"{t['title']}: {t['allowance']}, {t['today']} ({t['verdict']})")
-    for model, cost in report["models"]:
+    for model, _, cost in report["models"]:
         print(f"  {model:<24}{cost}")
     for b in report["history"]["months"]:
         print(f"  {b['label']} ({b['from']} - {b['to']}): {show(b['spent'], report['unit'])} of {show(b['plan'], report['unit'])}")
