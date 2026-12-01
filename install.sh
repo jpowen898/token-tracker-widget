@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Links the extension into the user's GNOME Shell extensions directory and
-# enables it. On Wayland a new extension is only picked up after logging out
-# and back in.
+# Links this repository into the user's GNOME Shell extensions directory under
+# the extension's UUID and enables it. On Wayland a new extension is only
+# picked up after logging out and back in.
 set -euo pipefail
 
 uuid="token-tracker@jowen"
-src="$(cd "$(dirname "$0")" && pwd)/$uuid"
+src="$(cd "$(dirname "$0")" && pwd)"
 dest="$HOME/.local/share/gnome-shell/extensions/$uuid"
 
 mkdir -p "$(dirname "$dest")"

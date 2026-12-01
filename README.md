@@ -1,0 +1,100 @@
+# Claude Spend Tracker
+
+A GNOME Shell top-bar indicator that shows how your Claude spend is tracking
+against a monthly budget, paced over your working days.
+
+It prices the Claude Code transcripts on this machine, so the numbers are
+current to within a minute rather than waiting on a billing dashboard.
+
+## What it shows
+
+The top bar reads like `▼$210  today $64/$242`:
+
+- `▼$210` is how far under (▼) or over (▲) pace you were coming into today.
+- `today $64/$242` is today's spend against today's allowance.
+
+Clicking it opens a dropdown with:
+
+- **Month summary**: spend against budget, with a marker at today's on-pace
+  target.
+- **Even monthly pace**: budget divided by the working days in the month, and
+  whether today is over or under that.
+- **Rebalanced**: what is left divided by the working days remaining, and
+  whether today is over or under that. When you are over for the month this
+  becomes a catch-up rate.
+- **Cumulative spend vs even pace** for the current month.
+- **History**: week, month, 3 month, 6 month and 1 year windows, shown per
+  period or cumulatively. Scroll over the chart or use the arrows to move back
+  in time.
+- **By model**: spend per model for the month.
+
+## Requirements
+
+- GNOME Shell 46
+- Python 3.11 or newer
+- GTK 4 and libadwaita Python bindings (`python3-gi`, `gir1.2-gtk-4.0`,
+  `gir1.2-adw-1`) for the calendar editor
+
+## Install
+
+```bash
+./install.sh
+```
+
+This symlinks the repository into
+`~/.local/share/gnome-shell/extensions/token-tracker@jowen` and enables the
+extension. On Wayland, log out and back in to load it. The same applies after
+changing `extension.js`; changes to the Python files take effect on the next
+refresh.
+
+## Working days, holidays and vacation
+
+Working days are weekdays minus holidays and vacation. Choose **Edit budget,
+holidays and vacation…** in the dropdown to open a calendar:
+
+- Click a weekday to cycle it between working, vacation and holiday.
+- US federal holidays are marked already. Click one to make it a working day.
+- The monthly budget is set at the bottom of the window.
+
+Changes are saved as you click. Settings live in
+`~/.config/token-tracker/config.toml`, which can also be edited by hand:
+
+| Key | Meaning |
+| --- | --- |
+| `monthly_budget_usd` | Monthly budget in dollars. |
+| `holidays` | `"us_federal"` or `"none"`. |
+| `extra_holidays` | Extra holidays, as dates or `"start..end"` ranges. |
+| `working_holidays` | Built-in holidays you work. |
+| `vacation` | Vacation days, as dates or `"start..end"` ranges. |
+| `refresh_minutes` | How often the indicator refreshes. |
+| `[prices]` | Per-model rate overrides: `[input, output, cache_read]` per million tokens. |
+
+## How spend is calculated
+
+`token_tracker.py` reads every transcript under `~/.claude/projects`, takes the
+token usage of each response, and prices it at API list rates per model:
+input, output, cache reads, and cache writes at 1.25x input for 5 minute
+entries and 2x for 1 hour entries. Fast mode responses are priced at 2x.
+
+The result is an estimate. It covers Claude Code and the desktop app's Code tab
+on this machine only, and uses list prices, so it can differ from what your
+organization is billed.
+
+Claude Code deletes old transcripts, so each finished month is saved once to
+`~/.local/share/token-tracker/history.json`. Past months keep the dollar totals
+from when they were archived, while the budget and day-off settings applied to
+them are the current ones.
+
+## Files
+
+| File | Purpose |
+| --- | --- |
+| `extension.js` | The indicator, dropdown and charts. |
+| `stylesheet.css` | Styles for the indicator and dropdown. |
+| `token_tracker.py` | Scans transcripts and prints the report as JSON. |
+| `calendar_editor.py` | The calendar window for days off and budget. |
+| `metadata.json` | GNOME Shell extension metadata. |
+| `install.sh` | Links and enables the extension. |
+
+`token_tracker.py --text` prints a readable summary, and `--date YYYY-MM-DD`
+runs it as if it were that day.
