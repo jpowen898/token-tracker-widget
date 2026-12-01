@@ -40,6 +40,7 @@ PRICES = {
 CACHE_WRITE_5M = 1.25
 CACHE_WRITE_1H = 2.0
 FAST_MODE = 2.0
+WARN_RATIO = 0.8
 
 
 def us_federal_holidays(year):
@@ -126,6 +127,9 @@ def save_config(config):
         f"vacation = {format_dates(expand_dates(config.get('vacation', [])))}",
         "",
         f"refresh_minutes = {float(config.get('refresh_minutes', 1)):g}",
+        "",
+        '# "dollars" shows amounts in USD; "percent" shows them as a share of the monthly budget.',
+        f"units = \"{config.get('units', 'dollars')}\"",
         "",
         "# Per-model rate overrides in USD per million tokens: [input, output, cache_read].",
         *price_lines,
@@ -332,21 +336,41 @@ def history_buckets(today, config, spend):
     return {"days": finish(days), "weeks": finish(weeks), "months": finish(months)}
 
 
-def money(value):
-    return f"${abs(value):,.2f}"
+def display_unit(config):
+    """Returns how amounts are shown: a scale applied to dollars plus the text around the number."""
+    budget = float(config.get("monthly_budget_usd", 600))
+    if config.get("units") == "percent" and budget:
+        return {"scale": 100 / budget, "prefix": "", "suffix": "%", "digits": 1}
+    return {"scale": 1.0, "prefix": "$", "suffix": "", "digits": 2}
 
 
-def over_under(delta):
-    """Describes a spend delta where positive means over budget."""
-    return f"{money(delta)} {'over' if delta > 0 else 'under'}"
+def show(value, unit):
+    """Formats an already scaled amount, dropping its sign."""
+    return f"{unit['prefix']}{abs(value):,.{unit['digits']}f}{unit['suffix']}"
 
 
 def status(delta):
     return "bad" if delta > 0 else "good"
 
 
+def day_status(ratio):
+    """Colours today's usage: green with room to spare, orange near the allowance, red over it."""
+    if ratio > 1:
+        return "bad"
+    return "warn" if ratio >= WARN_RATIO else "good"
+
+
 def build_report(today, config, messages, history):
     budget = float(config.get("monthly_budget_usd", 600))
+    unit = display_unit(config)
+    scale = unit["scale"]
+
+    def money(value):
+        return show(value * scale, unit)
+
+    def over_under(delta):
+        return f"{money(delta)} {'over' if delta > 0 else 'under'}"
+
     workdays = set(workdays_in_month(today, config))
     month_days = calendar.monthrange(today.year, today.month)[1]
     total_days = len(workdays)
@@ -379,12 +403,14 @@ def build_report(today, config, messages, history):
     under_plan = carry < 0
     allowance = rebalanced_today if under_plan else plan_today
 
-    arrow = "▲" if carry > 0 else "▼"
-    today_text = f"today ${spent_today:,.0f}/${allowance:,.0f}" if is_workday else f"today ${spent_today:,.0f} (off)"
-    panel = [
-        {"text": f"{arrow}${abs(carry):,.0f}", "status": status(carry)},
-        {"text": today_text, "status": status(spent_today - allowance) if is_workday else "neutral"},
-    ]
+    # The panel shows today's spend as a share of today's allowance.
+    percent = unit["suffix"] == "%"
+    if not is_workday:
+        panel = {"ratio": 0.0, "status": "neutral", "text": "off" if percent else f"${spent_today:,.0f} off"}
+    else:
+        ratio = spent_today / allowance if allowance else (2.0 if spent_today else 0.0)
+        text = f"{ratio * 100:.0f}%" if percent else f"${spent_today:,.0f}/${allowance:,.0f}"
+        panel = {"ratio": round(ratio, 4), "status": day_status(ratio), "text": text}
 
     month_rows = [
         ["Coming into today", over_under(carry), status(carry)],
@@ -412,14 +438,21 @@ def build_report(today, config, messages, history):
             {
                 "dom": dom,
                 "workday": day in workdays,
-                "spent": round(by_day.get(day.isoformat(), 0.0), 2) if day <= today else None,
-                "target": round(target, 2),
+                "spent": round(by_day.get(day.isoformat(), 0.0) * scale, 3) if day <= today else None,
+                "target": round(target * scale, 3),
             }
         )
 
+    history = history_buckets(today, config, {**history, **by_day})
+    for buckets in history.values():
+        for bucket in buckets:
+            bucket["spent"] = round(bucket["spent"] * scale, 3)
+            bucket["plan"] = round(bucket["plan"] * scale, 3)
+
     return {
         "panel": panel,
-        "title": f"{money(spent)} of {money(budget)}",
+        "unit": unit,
+        "title": f"{money(spent)} of budget" if percent else f"{money(spent)} of {money(budget)}",
         "subtitle": f"{today.strftime('%B')}  ·  {days_before} of {total_days} working days done  ·  "
         f"{money(budget - spent)} {'left' if spent <= budget else 'over budget'}",
         "progress": {
@@ -432,10 +465,10 @@ def build_report(today, config, messages, history):
             track("Rebalanced over days left" if under_plan else "Catch-up rate", rebalanced_daily, rebalanced_today),
         ],
         "month_rows": month_rows,
-        "chart": {"budget": budget, "plan_daily": round(plan_daily, 2), "today": today.day, "days": days},
+        "chart": {"budget": budget * scale, "today": today.day, "days": days},
         "models": [[m, money(c)] for m, c in sorted(by_model.items(), key=lambda kv: -kv[1])],
         "unpriced": sorted(unpriced),
-        "history": history_buckets(today, config, {**history, **by_day}),
+        "history": history,
         "refresh_seconds": max(int(float(config.get("refresh_minutes", 1)) * 60), 30),
         "config_path": str(CONFIG_PATH),
     }
@@ -445,9 +478,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--date", type=date.fromisoformat, default=date.today(), help="pretend today is this date")
     parser.add_argument("--text", action="store_true", help="print a readable summary instead of JSON")
+    parser.add_argument("--set-units", choices=["dollars", "percent"], help="save the display units first")
     args = parser.parse_args()
 
     config = load_config()
+    if args.set_units and config.get("units", "dollars") != args.set_units:
+        config["units"] = args.set_units
+        save_config(config)
     prices = {**PRICES, **{k: tuple(v) for k, v in config.get("prices", {}).items()}}
     month_start = args.date.replace(day=1)
     messages = scan(month_start, date.max, prices, f"scan-{month_start:%Y-%m}.json")
@@ -456,7 +493,7 @@ def main():
     if not args.text:
         json.dump(report, sys.stdout)
         return
-    print("  ·  ".join(part["text"] for part in report["panel"]))
+    print(f"today {report['panel']['text']} ({report['panel']['status']})")
     print(f"{report['title']}\n{report['subtitle']}")
     for label, value, _ in report["month_rows"]:
         print(f"  {label:<24}{value}")
@@ -465,7 +502,7 @@ def main():
     for model, cost in report["models"]:
         print(f"  {model:<24}{cost}")
     for b in report["history"]["months"]:
-        print(f"  {b['label']} ({b['from']} - {b['to']}): {money(b['spent'])} of {money(b['plan'])}")
+        print(f"  {b['label']} ({b['from']} - {b['to']}): {show(b['spent'], report['unit'])} of {show(b['plan'], report['unit'])}")
 
 
 if __name__ == "__main__":

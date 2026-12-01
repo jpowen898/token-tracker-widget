@@ -8,12 +8,19 @@ current to within a minute rather than waiting on a billing dashboard.
 
 ## What it shows
 
-The top bar reads like `▼$210  today $64/$242`:
+The top bar shows an icon, a bar and a short label for today:
 
-- `▼$210` is how far under (▼) or over (▲) pace you were coming into today.
-- `today $64/$242` is today's spend against today's allowance.
+- The bar fills as today's spend approaches today's allowance.
+- The icon and bar are green below 80% of the allowance, orange from 80% to
+  100%, and red above it.
+- The label is today's spend against the allowance (`$19/$50`), or the share of
+  the allowance used (`38%`) in percent mode.
 
-Clicking it opens a dropdown with:
+The `$` and `%` buttons at the top of the dropdown switch every amount between
+dollars and a percentage of the monthly budget, which keeps dollar figures off
+the screen.
+
+Clicking the indicator opens a dropdown with:
 
 - **Month summary**: spend against budget, with a marker at today's on-pace
   target.
@@ -67,6 +74,7 @@ Changes are saved as you click. Settings live in
 | `working_holidays` | Built-in holidays you work. |
 | `vacation` | Vacation days, as dates or `"start..end"` ranges. |
 | `refresh_minutes` | How often the indicator refreshes. |
+| `units` | `"dollars"` or `"percent"`; set by the `$` and `%` buttons. |
 | `[prices]` | Per-model rate overrides: `[input, output, cache_read]` per million tokens. |
 
 ## How spend is calculated

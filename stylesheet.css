@@ -1,9 +1,10 @@
-/* Styles for the Claude spend tracker panel label and dropdown. */
+/* Styles for the Claude spend tracker panel indicator and dropdown. */
 
-.tt-panel { spacing: 8px; }
+.tt-panel { spacing: 6px; }
 .tt-panel-part { font-feature-settings: "tnum"; }
 
 .tt-good { color: #57c878; }
+.tt-warn { color: #f5a53f; }
 .tt-bad { color: #f06161; }
 
 .tt-body { spacing: 4px; width: 380px; }

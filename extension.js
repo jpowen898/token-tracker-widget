@@ -1,6 +1,6 @@
 // Top-bar indicator for Claude spend. Runs token_tracker.py on a timer and
-// whenever the menu opens, then renders its JSON report as a panel label and a
-// dropdown with pace cards and charts.
+// whenever the menu opens, then renders its JSON report as a panel icon, day
+// bar and label, plus a dropdown with pace cards and charts.
 
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
@@ -16,10 +16,15 @@ import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 
 const CHART_WIDTH = 380;
 const GOOD = [0.34, 0.78, 0.47];
+const WARN = [0.96, 0.65, 0.25];
 const BAD = [0.94, 0.38, 0.38];
 const ACCENT = [0.38, 0.63, 0.92];
 const RETRY_SECONDS = 60;
 const SCROLL_STEP = 0.5;
+const UNITS = [
+    {key: 'dollars', name: '$'},
+    {key: 'percent', name: '%'},
+];
 
 // History windows: which bucket size to show and how many of them.
 const WINDOWS = [
@@ -36,7 +41,11 @@ const HISTORY_MODES = [
 ];
 
 function statusColor(status) {
-    return status === 'bad' ? BAD : GOOD;
+    return {bad: BAD, warn: WARN}[status] ?? GOOD;
+}
+
+function amount(value, unit, digits = unit.digits) {
+    return `${unit.prefix}${Math.abs(value).toFixed(digits)}${unit.suffix}`;
 }
 
 function foreground(area) {
@@ -52,6 +61,43 @@ function roundedRect(cr, x, y, w, h, r) {
     cr.arc(x + r, y + h - r, r, Math.PI / 2, Math.PI);
     cr.arc(x + r, y + r, r, Math.PI, 1.5 * Math.PI);
     cr.closePath();
+}
+
+// Panel icon: a spark tinted by how today's spend compares to its allowance.
+function drawIcon(area, status) {
+    const cr = area.get_context();
+    const [w, h] = area.get_surface_size();
+    const color = status === 'neutral' ? foreground(area) : statusColor(status);
+    const rays = 8, inner = 2, outer = Math.min(w, h) / 2 - 1;
+    cr.setSourceRGBA(...color, 1);
+    cr.setLineWidth(1.8);
+    cr.setLineCap(1);
+    for (let i = 0; i < rays; i++) {
+        const angle = (i / rays) * 2 * Math.PI;
+        const reach = i % 2 ? outer * 0.72 : outer;
+        cr.moveTo(w / 2 + inner * Math.cos(angle), h / 2 + inner * Math.sin(angle));
+        cr.lineTo(w / 2 + reach * Math.cos(angle), h / 2 + reach * Math.sin(angle));
+    }
+    cr.stroke();
+    cr.$dispose();
+}
+
+// Panel bar: today's spend as a share of today's allowance.
+function drawDayBar(area, panel) {
+    const cr = area.get_context();
+    const [w, h] = area.get_surface_size();
+    const fg = foreground(area);
+    const barH = 8, barY = (h - barH) / 2;
+    cr.setSourceRGBA(...fg, 0.25);
+    roundedRect(cr, 0, barY, w, barH, barH / 2);
+    cr.fill();
+    const fill = Math.min(panel.ratio, 1) * w;
+    if (fill > 0) {
+        cr.setSourceRGBA(...statusColor(panel.status), 1);
+        roundedRect(cr, 0, barY, Math.max(fill, barH), barH, barH / 2);
+        cr.fill();
+    }
+    cr.$dispose();
 }
 
 // Budget bar: filled to the spend so far, with a tick at today's on-pace target.
@@ -82,7 +128,7 @@ function drawProgress(area, progress) {
 }
 
 // Cumulative spend against the even-pace line and the budget ceiling.
-function drawBurnup(area, chart) {
+function drawBurnup(area, chart, unit) {
     const cr = area.get_context();
     const [w, h] = area.get_surface_size();
     const fg = foreground(area);
@@ -115,9 +161,9 @@ function drawBurnup(area, chart) {
 
     cr.setSourceRGBA(...fg, 0.6);
     cr.moveTo(0, y(chart.budget) + 3);
-    cr.showText(`$${Math.round(chart.budget)}`);
+    cr.showText(amount(chart.budget, unit, 0));
     cr.moveTo(0, y(0) + 3);
-    cr.showText('$0');
+    cr.showText(amount(0, unit, 0));
     for (const dom of [1, Math.round(days.length / 2), days.length]) {
         cr.moveTo(x(dom) - (dom > 9 ? 12 : 6), h - 3);
         cr.showText(`${dom}`);
@@ -164,7 +210,7 @@ function drawBucketLabels(cr, buckets, left, slot, w, h, fg) {
 }
 
 // Running spend across the visible buckets against the running paced allowance.
-function drawCumulative(area, buckets) {
+function drawCumulative(area, buckets, unit) {
     const cr = area.get_context();
     const [w, h] = area.get_surface_size();
     const fg = foreground(area);
@@ -178,7 +224,7 @@ function drawCumulative(area, buckets) {
         plan += bucket.plan;
         return [spent, plan];
     });
-    const peak = Math.max(spent, plan, 1);
+    const peak = Math.max(spent, plan) || 1;
     const yMax = peak * 1.1;
     const x = i => left + (i + 1) * slot;
     const y = value => top + plotH - (value / yMax) * plotH;
@@ -187,9 +233,9 @@ function drawCumulative(area, buckets) {
     drawBucketLabels(cr, buckets, left, slot, w, h, fg);
     cr.setSourceRGBA(...fg, 0.6);
     cr.moveTo(0, y(peak) + 3);
-    cr.showText(`$${Math.round(peak)}`);
+    cr.showText(amount(peak, unit, 0));
     cr.moveTo(0, y(0) + 3);
-    cr.showText('$0');
+    cr.showText(amount(0, unit, 0));
 
     cr.setSourceRGBA(...fg, 0.25);
     cr.setLineWidth(1);
@@ -224,7 +270,7 @@ function drawCumulative(area, buckets) {
 }
 
 // One bar per bucket, with a tick on each showing its paced allowance.
-function drawHistory(area, buckets) {
+function drawHistory(area, buckets, unit) {
     const cr = area.get_context();
     const [w, h] = area.get_surface_size();
     const fg = foreground(area);
@@ -232,7 +278,7 @@ function drawHistory(area, buckets) {
     const plotW = w - left - right, plotH = h - top - bottom;
     const slot = plotW / Math.max(buckets.length, 1);
     const gap = Math.min(slot * 0.15, 3);
-    const peak = Math.max(...buckets.map(b => Math.max(b.spent, b.plan)), 1);
+    const peak = Math.max(...buckets.map(b => Math.max(b.spent, b.plan)), 0) || 1;
     const yMax = peak * 1.1;
     const y = value => top + plotH - (value / yMax) * plotH;
 
@@ -268,9 +314,9 @@ function drawHistory(area, buckets) {
     cr.stroke();
     cr.setSourceRGBA(...fg, 0.6);
     cr.moveTo(0, y(peak) + 3);
-    cr.showText(`$${Math.round(peak)}`);
+    cr.showText(amount(peak, unit, 0));
     cr.moveTo(0, y(0) + 3);
-    cr.showText('$0');
+    cr.showText(amount(0, unit, 0));
     cr.$dispose();
 }
 
@@ -281,6 +327,7 @@ class Indicator extends PanelMenu.Button {
         this._script = GLib.build_filenamev([extensionPath, 'token_tracker.py']);
         this._editor = GLib.build_filenamev([extensionPath, 'calendar_editor.py']);
         this._running = false;
+        this._pendingUnits = null;
         this._timeoutId = 0;
         this._history = null;
         this._window = DEFAULT_WINDOW;
@@ -293,7 +340,17 @@ class Indicator extends PanelMenu.Button {
             y_align: Clutter.ActorAlign.CENTER,
         });
         this.add_child(this._panelBox);
-        this._setPanel([{text: 'Claude …', status: 'neutral'}]);
+        this._panel = {ratio: 0, status: 'neutral', text: '…'};
+        this._panelIcon = new St.DrawingArea({width: 16, height: 16, y_align: Clutter.ActorAlign.CENTER});
+        this._panelIcon.connect('repaint', area => drawIcon(area, this._panel.status));
+        this._panelBar = new St.DrawingArea({width: 44, height: 16, y_align: Clutter.ActorAlign.CENTER});
+        this._panelBar.connect('repaint', area => drawDayBar(area, this._panel));
+        this._panelLabel = new St.Label({style_class: 'tt-panel-part', y_align: Clutter.ActorAlign.CENTER});
+        // Without ellipsizing the label keeps its full width on a crowded panel.
+        this._panelLabel.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
+        for (const child of [this._panelIcon, this._panelBar, this._panelLabel])
+            this._panelBox.add_child(child);
+        this._setPanel(this._panel);
 
         const item = new PopupMenu.PopupBaseMenuItem({reactive: false, can_focus: false});
         this._body = new St.BoxLayout({vertical: true, style_class: 'tt-body', x_expand: true});
@@ -310,14 +367,17 @@ class Indicator extends PanelMenu.Button {
         this.refresh();
     }
 
+    // Runs the tracker; a units change made mid-run is applied by a follow-up run.
     refresh() {
         if (this._running)
             return;
         this._running = true;
+        const units = this._pendingUnits;
+        this._pendingUnits = null;
         let delay = RETRY_SECONDS;
         try {
             const proc = Gio.Subprocess.new(
-                ['python3', this._script],
+                ['python3', this._script, ...units ? ['--set-units', units] : []],
                 Gio.SubprocessFlags.STDOUT_PIPE | Gio.SubprocessFlags.STDERR_PIPE);
             proc.communicate_utf8_async(null, null, (p, result) => {
                 if (this._destroyed)
@@ -333,7 +393,10 @@ class Indicator extends PanelMenu.Button {
                     this._renderError(e.message);
                 }
                 this._running = false;
-                this._schedule(delay);
+                if (this._pendingUnits)
+                    this.refresh();
+                else
+                    this._schedule(delay);
             });
         } catch (e) {
             this._renderError(e.message);
@@ -352,18 +415,11 @@ class Indicator extends PanelMenu.Button {
         });
     }
 
-    _setPanel(parts) {
-        this._panelBox.destroy_all_children();
-        for (const part of parts) {
-            const label = new St.Label({
-                text: part.text,
-                style_class: `tt-panel-part tt-${part.status}`,
-                y_align: Clutter.ActorAlign.CENTER,
-            });
-            // Without ellipsizing the label keeps its full width on a crowded panel.
-            label.clutter_text.ellipsize = Pango.EllipsizeMode.NONE;
-            this._panelBox.add_child(label);
-        }
+    _setPanel(panel) {
+        this._panel = panel;
+        this._panelLabel.text = panel.text;
+        this._panelIcon.queue_repaint();
+        this._panelBar.queue_repaint();
     }
 
     _label(text, styleClass, props = {}) {
@@ -389,9 +445,19 @@ class Indicator extends PanelMenu.Button {
         const body = this._body;
         body.destroy_all_children();
         const time = GLib.DateTime.new_now_local().format('%H:%M:%S');
-        const header = new St.BoxLayout({x_expand: true});
+        const header = new St.BoxLayout({style_class: 'tt-controls', x_expand: true});
         header.add_child(this._label(report.title, 'tt-title', {x_expand: true}));
-        header.add_child(this._label(`Updated ${time}`, 'tt-dim', {y_align: Clutter.ActorAlign.END}));
+        header.add_child(this._label(`Updated ${time}`, 'tt-dim', {y_align: Clutter.ActorAlign.CENTER}));
+        for (const {key, name} of UNITS) {
+            const button = this._button(name, () => {
+                this._pendingUnits = key;
+                this.refresh();
+            });
+            button.y_align = Clutter.ActorAlign.CENTER;
+            if ((report.unit.suffix === '%') === (key === 'percent'))
+                button.add_style_class_name('tt-btn-active');
+            header.add_child(button);
+        }
         body.add_child(header);
         body.add_child(this._label(report.subtitle, 'tt-dim'));
         body.add_child(this._chart(18, area => drawProgress(area, report.progress)));
@@ -417,8 +483,9 @@ class Indicator extends PanelMenu.Button {
         body.add_child(stats);
 
         body.add_child(this._label('Cumulative spend vs even pace', 'tt-heading'));
-        body.add_child(this._chart(84, area => drawBurnup(area, report.chart)));
+        body.add_child(this._chart(84, area => drawBurnup(area, report.chart, report.unit)));
         this._history = report.history;
+        this._unit = report.unit;
         const heading = new St.BoxLayout({style_class: 'tt-controls', x_expand: true});
         heading.add_child(this._label('History', 'tt-heading', {x_expand: true}));
         this._modeButtons = HISTORY_MODES.map((mode, i) => {
@@ -433,7 +500,7 @@ class Indicator extends PanelMenu.Button {
         body.add_child(this._historyControls());
         this._historySummary = this._label('', 'tt-dim');
         body.add_child(this._historySummary);
-        this._historyArea = this._chart(84, area => HISTORY_MODES[this._mode].draw(area, this._visibleBuckets()));
+        this._historyArea = this._chart(84, area => HISTORY_MODES[this._mode].draw(area, this._visibleBuckets(), this._unit));
         this._historyArea.reactive = true;
         this._historyArea.connect('scroll-event', (_area, event) => this._onScroll(event));
         body.add_child(this._historyArea);
@@ -552,14 +619,14 @@ class Indicator extends PanelMenu.Button {
         const spent = visible.reduce((sum, bucket) => sum + bucket.spent, 0);
         const plan = visible.reduce((sum, bucket) => sum + bucket.plan, 0);
         const delta = spent - plan;
-        const verdict = `$${Math.abs(delta).toFixed(2)} ${delta > 0 ? 'over' : 'under'} pace`;
+        const verdict = `${amount(delta, this._unit)} ${delta > 0 ? 'over' : 'under'} pace`;
         const range = visible.length ? `${visible[0].from} – ${visible[visible.length - 1].to}` : '';
-        this._historySummary.text = `${range}  ·  $${spent.toFixed(2)} spent  ·  ${verdict}`;
+        this._historySummary.text = `${range}  ·  ${amount(spent, this._unit)} spent  ·  ${verdict}`;
         this._historyArea.queue_repaint();
     }
 
     _renderError(message) {
-        this._setPanel([{text: 'Claude ⚠', status: 'bad'}]);
+        this._setPanel({ratio: 0, status: 'bad', text: '⚠'});
         this._body.destroy_all_children();
         this._body.add_child(this._label(`Tracker error: ${message}`, 'tt-bad'));
     }
