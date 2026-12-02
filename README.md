@@ -6,6 +6,8 @@ against a monthly budget, paced over your working days.
 It prices the Claude Code transcripts on this machine, so the numbers are
 current to within a minute rather than waiting on a billing dashboard.
 
+![The dropdown in percent mode](docs/screenshot.png)
+
 ## What it shows
 
 The top bar shows an icon, a bar and a short label for today:
@@ -40,7 +42,7 @@ Clicking the indicator opens a dropdown with:
 
 ## Requirements
 
-- GNOME Shell 46
+- GNOME Shell 46 (tested), 47 or 48
 - Python 3.11 or newer
 - GTK 4 and libadwaita Python bindings (`python3-gi`, `gir1.2-gtk-4.0`,
   `gir1.2-adw-1`) for the calendar editor
@@ -48,11 +50,13 @@ Clicking the indicator opens a dropdown with:
 ## Install
 
 ```bash
+git clone https://github.com/jpowen898/token-tracker-widget.git
+cd token-tracker-widget
 ./install.sh
 ```
 
 This symlinks the repository into
-`~/.local/share/gnome-shell/extensions/token-tracker@jowen` and enables the
+`~/.local/share/gnome-shell/extensions/token-tracker@jpowen898.github.io` and enables the
 extension. On Wayland, log out and back in to load it. The same applies after
 changing `extension.js`; changes to the Python files take effect on the next
 refresh.
@@ -109,3 +113,7 @@ them are the current ones.
 
 `token_tracker.py --text` prints a readable summary, and `--date YYYY-MM-DD`
 runs it as if it were that day.
+
+## License
+
+MIT. See [LICENSE](LICENSE).

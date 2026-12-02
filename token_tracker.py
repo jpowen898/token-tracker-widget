@@ -432,7 +432,7 @@ def build_report(today, config, messages, history):
 
     month_rows = [
         ["Coming into today", over_under(carry), status(carry)],
-        ["Through end of today", over_under(month_delta), status(month_delta)],
+        ["Through today", over_under(month_delta), status(month_delta)],
     ]
     if days_before:
         projected = spent_before / days_before * total_days

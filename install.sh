@@ -4,7 +4,7 @@
 # picked up after logging out and back in.
 set -euo pipefail
 
-uuid="token-tracker@jowen"
+uuid="token-tracker@jpowen898.github.io"
 src="$(cd "$(dirname "$0")" && pwd)"
 dest="$HOME/.local/share/gnome-shell/extensions/$uuid"
 

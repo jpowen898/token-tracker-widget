@@ -1,6 +1,7 @@
 {
-  "uuid": "token-tracker@jowen",
+  "uuid": "token-tracker@jpowen898.github.io",
   "name": "Claude Spend Tracker",
   "description": "Shows Claude spend against a monthly budget paced over working days.",
-  "shell-version": ["46"]
+  "url": "https://github.com/jpowen898/token-tracker-widget",
+  "shell-version": ["46", "47", "48"]
 }
